@@ -30,6 +30,7 @@ function formatEuro(amount?: number | null) {
 
 function formatDateTime(date: string) {
   return new Date(date).toLocaleString("fr-FR", {
+    timeZone: "Europe/Paris",
     day: "numeric",
     month: "long",
     year: "numeric",
