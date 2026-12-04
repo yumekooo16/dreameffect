@@ -54,6 +54,12 @@ export const CONTRACT_TEMPLATE_VERSION = "avocat-v3-overlay-paris";
 export const CONTRACT_TEMPLATE_FILENAME =
   "contrat-location-dreameffect-v2.pdf";
 
+export const GOLF_8R_TEMPLATE_FILENAME = "contrat-location-golf-8r.pdf";
+export const GOLF_8R_TEMPLATE_VERSION = "golf-8r-v1";
+
+/** Plaque de la Golf 8R DreamEffect (normalisée sans espaces / tirets). */
+const GOLF_8R_PLATE_NORMALIZED = "CASWB70";
+
 const PAGE_H = 841.89;
 const INK = rgb(0.05, 0.08, 0.14);
 
@@ -66,6 +72,52 @@ type Blank = {
   size?: number;
 };
 
+export type ContractTemplateRef = {
+  filename: string;
+  version: string;
+};
+
+/**
+ * Le PDF prérempli Golf 8R (marque, plaque, couleur, accessoires, km suppl.)
+ * ne doit servir QUE pour ce véhicule.
+ */
+export function isGolf8RVehicle(vehicle: {
+  brand?: string | null;
+  model?: string | null;
+  plate?: string | null;
+  label?: string | null;
+}) {
+  const plate = (vehicle.plate ?? "").replace(/[\s-]/g, "").toUpperCase();
+  if (plate === GOLF_8R_PLATE_NORMALIZED) return true;
+
+  const blob = [vehicle.brand, vehicle.model, vehicle.label]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  return /golf\s*8\s*r/.test(blob) || (/golf/.test(blob) && /\b8\s*r\b/.test(blob));
+}
+
+export function resolveContractTemplate(vehicle: {
+  brand?: string | null;
+  model?: string | null;
+  plate?: string | null;
+  label?: string | null;
+}): ContractTemplateRef {
+  if (isGolf8RVehicle(vehicle)) {
+    return {
+      filename: GOLF_8R_TEMPLATE_FILENAME,
+      version: GOLF_8R_TEMPLATE_VERSION,
+    };
+  }
+  return {
+    filename: CONTRACT_TEMPLATE_FILENAME,
+    version: CONTRACT_TEMPLATE_VERSION,
+  };
+}
+
 /**
  * IMPORTANT JURIDIQUE
  * -------------------
@@ -73,13 +125,22 @@ type Blank = {
  * Il charge le PDF avocat officiel et superpose uniquement les valeurs
  * variables dans les zones à underscores de la page 1 (+ lieu/date signature).
  *
- * Le modèle v3 embarque déjà l'en-tête légal et les infos véhicule :
- * on ne les réécrit pas (marque, modèle, plaque, couleur, accessoires).
+ * - Golf 8R : modèle dédié déjà prérempli (véhicule) — exclusif à ce véhicule.
+ * - Départ / retour (date + heure) : jamais écrits automatiquement.
  */
 export async function buildFilledContractPdf(
-  payload: ContractFillPayload
+  payload: ContractFillPayload,
+  template?: ContractTemplateRef
 ): Promise<Uint8Array> {
-  const templateBytes = await loadOfficialTemplate();
+  const resolved =
+    template ??
+    resolveContractTemplate({
+      brand: payload.vehicle_brand,
+      model: payload.vehicle_model,
+      plate: payload.vehicle_plate,
+      label: payload.vehicle_label,
+    });
+  const templateBytes = await loadOfficialTemplate(resolved.filename);
   const pdf = await PDFDocument.load(templateBytes, {
     updateMetadata: false,
   });
@@ -94,7 +155,7 @@ export async function buildFilledContractPdf(
     drawInBlank(page1, font, blank, value);
   };
 
-  // 1) Locataire — coordonnées calibrées sur le PDF iOS / avocat v3
+  // 1) Locataire
   draw({ top: 127.8, bottom: 136.3, x: 78, maxWidth: 138 }, payload.last_name);
   draw({ top: 127.8, bottom: 136.3, x: 338, maxWidth: 138 }, payload.first_name);
   draw({ top: 146.8, bottom: 155.3, x: 93, maxWidth: 138 }, payload.address);
@@ -121,18 +182,14 @@ export async function buildFilledContractPdf(
     payload.driving_license_issue_date
   );
 
-  // 3) Véhicule — infos déjà imprimées sur le modèle : on ne les écrase pas.
+  // 3) Véhicule — infos déjà imprimées sur le modèle Golf 8R : on ne les écrase pas.
   // Seul le kilométrage départ reste à remplir (souvent variable).
   draw(
     { top: 401.8, bottom: 410.3, x: 157, maxWidth: 78 },
     payload.vehicle_mileage
   );
 
-  // 4) Durée / tarif
-  draw({ top: 491.3, bottom: 499.8, x: 114, maxWidth: 100 }, payload.start_date);
-  draw({ top: 491.3, bottom: 499.8, x: 330, maxWidth: 128 }, payload.start_time);
-  draw({ top: 510.3, bottom: 518.8, x: 115, maxWidth: 100 }, payload.end_date);
-  draw({ top: 510.3, bottom: 518.8, x: 330, maxWidth: 128 }, payload.end_time);
+  // 4) Durée / tarif — départ & retour volontairement non remplis.
   draw({ top: 529.3, bottom: 537.8, x: 143, maxWidth: 90 }, payload.duration_days);
   draw({ top: 529.3, bottom: 537.8, x: 377, maxWidth: 100 }, payload.daily_rate);
   draw({ top: 548.3, bottom: 556.8, x: 128, maxWidth: 100 }, payload.distance_km);
@@ -160,7 +217,7 @@ export async function buildFilledContractPdf(
 
   pdf.setTitle("Contrat de location — DreamEffect");
   pdf.setSubject(
-    `Remplissage variables réservation ${payload.reservation_id} (clauses avocat inchangées)`
+    `Remplissage variables réservation ${payload.reservation_id} (${resolved.version})`
   );
   pdf.setProducer("DreamEffect contract autofill");
   pdf.setCreationDate(new Date());
@@ -168,19 +225,19 @@ export async function buildFilledContractPdf(
   return pdf.save({ useObjectStreams: false });
 }
 
-async function loadOfficialTemplate(): Promise<Uint8Array> {
+async function loadOfficialTemplate(filename: string): Promise<Uint8Array> {
   const templatePath = path.join(
     process.cwd(),
     "contracts",
     "templates",
-    CONTRACT_TEMPLATE_FILENAME
+    filename
   );
   try {
     const buf = await readFile(templatePath);
     return new Uint8Array(buf);
   } catch {
     throw new Error(
-      `Modèle avocat introuvable (${CONTRACT_TEMPLATE_FILENAME}). Vérifiez contracts/templates/.`
+      `Modèle avocat introuvable (${filename}). Vérifiez contracts/templates/.`
     );
   }
 }
@@ -323,6 +380,7 @@ export function mapFieldsToPayload(
       reservation.vehicle_mileage != null
         ? reservation.vehicle_mileage.toLocaleString("fr-FR")
         : "",
+    // Conservés pour durée / tarif ; jamais superposés sur départ/retour du PDF.
     start_date: formatFrDate(reservation.start_date),
     start_time: formatFrTime(reservation.start_date),
     end_date: formatFrDate(reservation.end_date),

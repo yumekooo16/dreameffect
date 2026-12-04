@@ -6,16 +6,19 @@ Le système **n’écrit jamais** le contrat juridique et **ne modifie jamais** 
 Il extrait des données documents + réservation, les fait valider par un admin,
 puis superpose **uniquement les variables** sur le PDF avocat officiel.
 
-## Modèle officiel branché
+## Modèles officiels branchés
 
-Fichier : `contracts/templates/contrat-location-dreameffect-v2.pdf`
+| Fichier | Usage |
+| --- | --- |
+| `contracts/templates/contrat-location-golf-8r.pdf` | **Exclusif Golf 8R** (plaque `CAS WB70`) — véhicule / km suppl. déjà imprimés |
+| `contracts/templates/contrat-location-dreameffect-v2.pdf` | Autres véhicules |
 
 Le générateur (`src/lib/contracts/generate-pdf.ts`) :
 
-1. charge ce PDF intact (en-tête légal + infos véhicule déjà imprimés) ;
-2. écrit uniquement les champs locataire / dates / tarifs / caution / kilométrage dans les zones à underscores ;
-3. **ne réécrit pas** marque, modèle, plaque, couleur ni accessoires ;
-4. formate dates et heures en `Europe/Paris` (pas en UTC serveur) ;
+1. choisit le PDF selon le véhicule de la réservation ;
+2. écrit locataire / durée / tarifs / caution / kilométrage ;
+3. **n’écrit jamais** départ ni retour (date + heure laissées libres) ;
+4. **ne réécrit pas** marque, modèle, plaque, couleur ni accessoires sur le modèle Golf 8R ;
 5. renseigne lieu + date sur la page signatures ;
 6. laisse toutes les pages de clauses juridiques inchangées.
 
