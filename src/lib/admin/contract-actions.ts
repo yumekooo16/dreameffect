@@ -15,7 +15,7 @@ import {
 import {
   buildFilledContractPdf,
   mapFieldsToPayload,
-  CONTRACT_TEMPLATE_VERSION,
+  resolveContractTemplate,
 } from "@/src/lib/contracts/generate-pdf";
 import {
   RESERVATION_CONTRACTS_BUCKET,
@@ -403,6 +403,16 @@ export async function generateReservationContract(
     | null;
   const vehicle = Array.isArray(vehicleRaw) ? vehicleRaw[0] : vehicleRaw;
 
+  const vehicleLabel = vehicle
+    ? `${vehicle.brand} ${vehicle.model}`
+    : "Véhicule";
+  const template = resolveContractTemplate({
+    brand: vehicle?.brand ?? null,
+    model: vehicle?.model ?? null,
+    plate: vehicle?.plate ?? null,
+    label: vehicleLabel,
+  });
+
   const payload = mapFieldsToPayload(values, {
     id: reservation.id,
     start_date: reservation.start_date,
@@ -413,7 +423,7 @@ export async function generateReservationContract(
     distance_km: reservation.distance_km,
     vehicle_brand: vehicle?.brand ?? null,
     vehicle_model: vehicle?.model ?? null,
-    vehicle_label: vehicle ? `${vehicle.brand} ${vehicle.model}` : "Véhicule",
+    vehicle_label: vehicleLabel,
     vehicle_plate: vehicle?.plate ?? null,
     vehicle_vin: vehicle?.vin ?? null,
     vehicle_color: vehicle?.color ?? null,
@@ -422,7 +432,7 @@ export async function generateReservationContract(
     signed_at_place: "Beauvais",
   });
 
-  const pdfBytes = await buildFilledContractPdf(payload);
+  const pdfBytes = await buildFilledContractPdf(payload, template);
   const fileName = `contrat-${reservation.id.slice(0, 8)}.pdf`;
   const storagePath = `${reservation.id}/${Date.now()}-${fileName}`;
 
@@ -451,7 +461,7 @@ export async function generateReservationContract(
   const { error: insertError } = await admin.from("reservation_contracts").insert({
     reservation_id: reservationId,
     status: "generated",
-    template_version: CONTRACT_TEMPLATE_VERSION,
+    template_version: template.version,
     storage_path: storagePath,
     file_name: fileName,
     generated_by: user.id,
