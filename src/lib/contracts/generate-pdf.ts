@@ -6,7 +6,6 @@ import {
   type ContractFieldName,
 } from "@/src/lib/contracts/fields";
 import { countBillableRentalDays } from "@/src/lib/dates/calendar-utils";
-import { formatLegalAddress, LEGAL_ENTITY } from "@/src/lib/public/legal";
 
 export type ContractFillPayload = {
   first_name: string;
@@ -48,7 +47,10 @@ export type ContractFillPayload = {
   signed_at_place: string;
 };
 
-export const CONTRACT_TEMPLATE_VERSION = "avocat-v2-overlay";
+/** Fuseau métier DreamEffect — jamais UTC serveur pour les dates contrat. */
+const CONTRACT_TIME_ZONE = "Europe/Paris";
+
+export const CONTRACT_TEMPLATE_VERSION = "avocat-v3-overlay-paris";
 export const CONTRACT_TEMPLATE_FILENAME =
   "contrat-location-dreameffect-v2.pdf";
 
@@ -70,6 +72,9 @@ type Blank = {
  * Ce générateur NE rédige PAS et NE modifie PAS les clauses.
  * Il charge le PDF avocat officiel et superpose uniquement les valeurs
  * variables dans les zones à underscores de la page 1 (+ lieu/date signature).
+ *
+ * Le modèle v3 embarque déjà l'en-tête légal et les infos véhicule :
+ * on ne les réécrit pas (marque, modèle, plaque, couleur, accessoires).
  */
 export async function buildFilledContractPdf(
   payload: ContractFillPayload
@@ -89,74 +94,52 @@ export async function buildFilledContractPdf(
     drawInBlank(page1, font, blank, value);
   };
 
-  // En-tête société (mentions légales déjà validées côté site)
-  // Les blancs du PDF sont courts : on reste dans chaque zone d'underscores.
+  // 1) Locataire — coordonnées calibrées sur le PDF iOS / avocat v3
+  draw({ top: 127.8, bottom: 136.3, x: 78, maxWidth: 138 }, payload.last_name);
+  draw({ top: 127.8, bottom: 136.3, x: 338, maxWidth: 138 }, payload.first_name);
+  draw({ top: 146.8, bottom: 155.3, x: 93, maxWidth: 138 }, payload.address);
   draw(
-    { top: 48.1, bottom: 59.1, x: 250, maxWidth: 155, size: 7.5 },
-    formatLegalAddress()
-  );
-  draw(
-    { top: 59.4, bottom: 70.4, x: 164, maxWidth: 28, size: 7 },
-    LEGAL_ENTITY.legalForm
-  );
-  draw(
-    { top: 59.4, bottom: 70.4, x: 246, maxWidth: 28, size: 7 },
-    LEGAL_ENTITY.capital.replace(/\s*€\s*$/i, "").trim()
-  );
-  draw(
-    { top: 59.4, bottom: 70.4, x: 312, maxWidth: 28, size: 7 },
-    LEGAL_ENTITY.siren.replace(/\s/g, "").slice(0, 9)
-  );
-
-  // 1) Locataire
-  draw({ top: 125.2, bottom: 136.9, x: 78, maxWidth: 138 }, payload.last_name);
-  draw({ top: 125.2, bottom: 136.9, x: 338, maxWidth: 138 }, payload.first_name);
-  draw({ top: 144.2, bottom: 155.9, x: 93, maxWidth: 138 }, payload.address);
-  draw(
-    { top: 144.2, bottom: 155.9, x: 342, maxWidth: 128 },
+    { top: 146.8, bottom: 155.3, x: 342, maxWidth: 128 },
     joinNonEmpty(payload.postal_code, payload.city)
   );
-  draw({ top: 163.2, bottom: 174.9, x: 102, maxWidth: 124 }, payload.phone);
-  draw({ top: 163.2, bottom: 174.9, x: 329, maxWidth: 152 }, payload.email);
+  draw({ top: 165.8, bottom: 174.3, x: 102, maxWidth: 124 }, payload.phone);
+  draw({ top: 165.8, bottom: 174.3, x: 329, maxWidth: 152 }, payload.email);
   draw(
-    { top: 182.2, bottom: 193.9, x: 159, maxWidth: 82 },
+    { top: 184.8, bottom: 193.3, x: 159, maxWidth: 82 },
     joinNonEmpty(payload.birth_date, payload.birth_place, " / ")
   );
   draw(
-    { top: 182.2, bottom: 193.9, x: 380, maxWidth: 96 },
+    { top: 184.8, bottom: 193.3, x: 380, maxWidth: 96 },
     payload.id_document_number
   );
   draw(
-    { top: 201.2, bottom: 212.9, x: 150, maxWidth: 90 },
+    { top: 203.8, bottom: 212.3, x: 150, maxWidth: 90 },
     payload.driving_license_number
   );
   draw(
-    { top: 201.2, bottom: 212.9, x: 373, maxWidth: 110 },
+    { top: 203.8, bottom: 212.3, x: 373, maxWidth: 110 },
     payload.driving_license_issue_date
   );
 
-  // 3) Véhicule
-  draw({ top: 361.2, bottom: 372.9, x: 90, maxWidth: 128 }, payload.vehicle_brand);
-  draw({ top: 361.2, bottom: 372.9, x: 336, maxWidth: 138 }, payload.vehicle_model);
-  draw({ top: 380.2, bottom: 391.9, x: 123, maxWidth: 100 }, payload.vehicle_plate);
-  draw({ top: 380.2, bottom: 391.9, x: 338, maxWidth: 132 }, payload.vehicle_color);
+  // 3) Véhicule — infos déjà imprimées sur le modèle : on ne les écrase pas.
+  // Seul le kilométrage départ reste à remplir (souvent variable).
   draw(
-    { top: 399.2, bottom: 410.9, x: 157, maxWidth: 78 },
+    { top: 401.8, bottom: 410.3, x: 157, maxWidth: 78 },
     payload.vehicle_mileage
   );
 
   // 4) Durée / tarif
-  draw({ top: 488.7, bottom: 500.4, x: 114, maxWidth: 100 }, payload.start_date);
-  draw({ top: 488.7, bottom: 500.4, x: 330, maxWidth: 128 }, payload.start_time);
-  draw({ top: 507.7, bottom: 519.4, x: 115, maxWidth: 100 }, payload.end_date);
-  draw({ top: 507.7, bottom: 519.4, x: 330, maxWidth: 128 }, payload.end_time);
-  draw({ top: 526.7, bottom: 538.4, x: 143, maxWidth: 90 }, payload.duration_days);
-  draw({ top: 526.7, bottom: 538.4, x: 377, maxWidth: 100 }, payload.daily_rate);
-  draw({ top: 545.7, bottom: 557.4, x: 128, maxWidth: 100 }, payload.distance_km);
-  draw({ top: 561.7, bottom: 573.4, x: 164, maxWidth: 230 }, payload.total_price);
+  draw({ top: 491.3, bottom: 499.8, x: 114, maxWidth: 100 }, payload.start_date);
+  draw({ top: 491.3, bottom: 499.8, x: 330, maxWidth: 128 }, payload.start_time);
+  draw({ top: 510.3, bottom: 518.8, x: 115, maxWidth: 100 }, payload.end_date);
+  draw({ top: 510.3, bottom: 518.8, x: 330, maxWidth: 128 }, payload.end_time);
+  draw({ top: 529.3, bottom: 537.8, x: 143, maxWidth: 90 }, payload.duration_days);
+  draw({ top: 529.3, bottom: 537.8, x: 377, maxWidth: 100 }, payload.daily_rate);
+  draw({ top: 548.3, bottom: 556.8, x: 128, maxWidth: 100 }, payload.distance_km);
+  draw({ top: 564.3, bottom: 572.8, x: 164, maxWidth: 230 }, payload.total_price);
 
   // 5) Caution
-  draw({ top: 609.2, bottom: 620.9, x: 185, maxWidth: 208 }, payload.deposit);
+  draw({ top: 611.8, bottom: 620.3, x: 185, maxWidth: 208 }, payload.deposit);
 
   // Page signatures : lieu + date (ne touche pas aux clauses)
   const signaturePage = pages[5];
@@ -164,14 +147,14 @@ export async function buildFilledContractPdf(
     drawInBlank(
       signaturePage,
       font,
-      { top: 485.2, bottom: 496.9, x: 88, maxWidth: 160 },
+      { top: 487.8, bottom: 496.3, x: 88, maxWidth: 160 },
       payload.signed_at_place
     );
     drawInBlank(
       signaturePage,
       font,
-      { top: 485.2, bottom: 496.9, x: 273, maxWidth: 112 },
-      new Date().toLocaleDateString("fr-FR")
+      { top: 487.8, bottom: 496.3, x: 273, maxWidth: 112 },
+      formatFrDate(new Date().toISOString())
     );
   }
 
@@ -264,13 +247,14 @@ function joinNonEmpty(
 function formatFrDate(iso: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("fr-FR");
+  return d.toLocaleDateString("fr-FR", { timeZone: CONTRACT_TIME_ZONE });
 }
 
 function formatFrTime(iso: string) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString("fr-FR", {
+    timeZone: CONTRACT_TIME_ZONE,
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -355,7 +339,9 @@ export function mapFieldsToPayload(
         ? `${reservation.distance_km.toLocaleString("fr-FR")} km`
         : "",
     reservation_id: reservation.id,
-    generated_at: new Date().toLocaleString("fr-FR"),
+    generated_at: new Date().toLocaleString("fr-FR", {
+      timeZone: CONTRACT_TIME_ZONE,
+    }),
     signed_at_place: reservation.signed_at_place?.trim() || "Beauvais",
   };
 }

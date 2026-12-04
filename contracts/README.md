@@ -12,10 +12,12 @@ Fichier : `contracts/templates/contrat-location-dreameffect-v2.pdf`
 
 Le générateur (`src/lib/contracts/generate-pdf.ts`) :
 
-1. charge ce PDF intact ;
-2. écrit les champs locataire / véhicule / dates / tarifs / caution dans les zones à underscores ;
-3. renseigne lieu + date sur la page signatures ;
-4. laisse toutes les pages de clauses juridiques inchangées.
+1. charge ce PDF intact (en-tête légal + infos véhicule déjà imprimés) ;
+2. écrit uniquement les champs locataire / dates / tarifs / caution / kilométrage dans les zones à underscores ;
+3. **ne réécrit pas** marque, modèle, plaque, couleur ni accessoires ;
+4. formate dates et heures en `Europe/Paris` (pas en UTC serveur) ;
+5. renseigne lieu + date sur la page signatures ;
+6. laisse toutes les pages de clauses juridiques inchangées.
 
 ## Pipeline
 
