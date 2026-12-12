@@ -24,6 +24,10 @@ export type OcrExtractionResult = {
   provider: "openai" | "none";
 };
 
+const OPENAI_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const OPENAI_MAX_ATTEMPTS = 4;
+const OPENAI_BASE_DELAY_MS = 1_000;
+
 function isOpenAiConfigured() {
   return Boolean(process.env.OPENAI_API_KEY?.trim());
 }
@@ -45,9 +49,52 @@ function asConfidence(value: unknown): FieldConfidence {
   return "unknown";
 }
 
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const asSeconds = Number(header);
+  if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+    return Math.min(asSeconds * 1_000, 30_000);
+  }
+  const asDate = Date.parse(header);
+  if (Number.isFinite(asDate)) {
+    return Math.min(Math.max(asDate - Date.now(), 0), 30_000);
+  }
+  return null;
+}
+
+function backoffDelayMs(attempt: number, retryAfterHeader: string | null) {
+  const fromHeader = parseRetryAfterMs(retryAfterHeader);
+  if (fromHeader != null) return fromHeader;
+  const exponential = OPENAI_BASE_DELAY_MS * 2 ** (attempt - 1);
+  const jitter = Math.floor(Math.random() * 250);
+  return Math.min(exponential + jitter, 12_000);
+}
+
+function openaiFailureMessage(status: number, body: string): string {
+  const lower = body.toLowerCase();
+  if (status === 401 || status === 403) {
+    return "Clé OPENAI_API_KEY invalide ou non autorisée. Corrigez la clé puis réessayez.";
+  }
+  if (status === 429) {
+    if (lower.includes("insufficient_quota") || lower.includes("billing")) {
+      return "Quota OpenAI épuisé (facturation / crédits). Vérifiez le compte OpenAI ou saisissez les champs manuellement.";
+    }
+    return "Limite de débit OpenAI atteinte (429). Réessayez dans un instant ou saisissez les champs manuellement.";
+  }
+  if (status >= 500) {
+    return `Service OpenAI indisponible (${status}). Réessayez plus tard ou saisissez manuellement.`;
+  }
+  return `Extraction OCR impossible (${status}). Vérifiez OPENAI_API_KEY / quotas.`;
+}
+
 /**
  * Extrait UNIQUEMENT les infos visibles sur les documents.
  * Absente / illisible → null (jamais inventée).
+ * En cas de quota / rate-limit OpenAI : repli soft (champs vides) pour saisie manuelle.
  */
 export async function extractContractFieldsFromDocuments(
   documents: OcrDocumentInput[]
@@ -115,7 +162,8 @@ export async function extractContractFieldsFromDocuments(
         type: "image_url",
         image_url: {
           url: bytesToDataUrl(doc.bytes, doc.mimeType),
-          detail: "high",
+          // "auto" consomme nettement moins de tokens/quota que "high".
+          detail: "auto",
         },
       });
     } else {
@@ -128,64 +176,106 @@ export async function extractContractFieldsFromDocuments(
     }
   }
 
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY!.trim()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: process.env.OPENAI_OCR_MODEL?.trim() || "gpt-4o",
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content },
-      ],
-    }),
+  const model = process.env.OPENAI_OCR_MODEL?.trim() || "gpt-4o-mini";
+  const requestBody = JSON.stringify({
+    model,
+    temperature: 0,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content },
+    ],
   });
 
-  if (!response.ok) {
-    const body = await response.text();
-    console.error("[extractContractFieldsFromDocuments]", response.status, body);
-    throw new Error(
-      `Extraction OCR impossible (${response.status}). Vérifiez OPENAI_API_KEY / quotas.`
-    );
-  }
+  let lastFailure: string | null = null;
 
-  const json = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const raw = json.choices?.[0]?.message?.content ?? "{}";
-
-  let parsed: {
-    fields?: Array<Record<string, unknown>>;
-    notes?: string | null;
-  };
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("Réponse OCR illisible (JSON invalide).");
-  }
-
-  const allowed = new Set<string>(fieldNames);
-  const fields: OcrExtractionResult["fields"] = [];
-
-  for (const row of parsed.fields ?? []) {
-    const name = String(row.field_name ?? "");
-    if (!allowed.has(name)) continue;
-    fields.push({
-      field_name: name as ContractFieldName,
-      value: asNullableString(row.value),
-      confidence: asConfidence(row.confidence),
-      source_document: String(row.source_document ?? "unknown"),
+  for (let attempt = 1; attempt <= OPENAI_MAX_ATTEMPTS; attempt++) {
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY!.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: requestBody,
     });
+
+    if (response.ok) {
+      const json = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = json.choices?.[0]?.message?.content ?? "{}";
+
+      let parsed: {
+        fields?: Array<Record<string, unknown>>;
+        notes?: string | null;
+      };
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error("Réponse OCR illisible (JSON invalide).");
+      }
+
+      const allowed = new Set<string>(fieldNames);
+      const fields: OcrExtractionResult["fields"] = [];
+
+      for (const row of parsed.fields ?? []) {
+        const name = String(row.field_name ?? "");
+        if (!allowed.has(name)) continue;
+        fields.push({
+          field_name: name as ContractFieldName,
+          value: asNullableString(row.value),
+          confidence: asConfidence(row.confidence),
+          source_document: String(row.source_document ?? "unknown"),
+        });
+      }
+
+      return {
+        fields,
+        rawNotes: asNullableString(parsed.notes),
+        provider: "openai",
+      };
+    }
+
+    const body = await response.text();
+    console.error(
+      "[extractContractFieldsFromDocuments]",
+      response.status,
+      `attempt=${attempt}/${OPENAI_MAX_ATTEMPTS}`,
+      body
+    );
+    lastFailure = openaiFailureMessage(response.status, body);
+
+    // Auth errors : pas de retry, message clair.
+    if (response.status === 401 || response.status === 403) {
+      return {
+        fields: [],
+        rawNotes: lastFailure,
+        provider: "none",
+      };
+    }
+
+    if (
+      OPENAI_RETRYABLE_STATUSES.has(response.status) &&
+      attempt < OPENAI_MAX_ATTEMPTS
+    ) {
+      await sleep(backoffDelayMs(attempt, response.headers.get("retry-after")));
+      continue;
+    }
+
+    // Quota / rate-limit / erreur serveur : repli soft pour saisie manuelle.
+    return {
+      fields: [],
+      rawNotes: lastFailure,
+      provider: "none",
+    };
   }
 
   return {
-    fields,
-    rawNotes: asNullableString(parsed.notes),
-    provider: "openai",
+    fields: [],
+    rawNotes:
+      lastFailure ??
+      "Extraction OCR indisponible. Saisie manuelle requise.",
+    provider: "none",
   };
 }
 

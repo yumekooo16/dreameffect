@@ -30,7 +30,8 @@ vérification admin → génération PDF officiel rempli → téléchargement.
 ## Variables d’environnement
 
 - `OPENAI_API_KEY` (optionnel) : extraction automatique
-- Sans clé : saisie manuelle des champs dans l’admin
+- `OPENAI_OCR_MODEL` (optionnel, défaut `gpt-4o-mini`) : modèle vision OCR
+- Sans clé / quota OpenAI (429) : saisie manuelle des champs dans l’admin (repli soft)
 - Mentions légales en-tête : `NEXT_PUBLIC_LEGAL_*` (voir `src/lib/public/legal.ts`)
 
 ## Migration SQL
